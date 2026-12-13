@@ -12,12 +12,19 @@ import { createItemRouter } from '../src/routes/itemRoutes.js';
 
 const columns = 'name,category,quantity,locationId,sku,description\n';
 
-function setup(t: TestContext) {
+function setup(t: TestContext, hideTransactionState = false) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(readFileSync('src/db/schema.sql', 'utf8'));
-  const inventory = new InventoryService(new ItemRepository(db), new LocationRepository(db));
+  const itemDb = hideTransactionState ? new Proxy(db, {
+    get(target, property) {
+      if (property === 'isTransaction') return undefined;
+      const member = Reflect.get(target, property, target);
+      return typeof member === 'function' ? member.bind(target) : member;
+    },
+  }) : db;
+  const inventory = new InventoryService(new ItemRepository(itemDb), new LocationRepository(db));
   const location = inventory.createLocation({ name: 'Synthetic shelf' });
   return {
     db, inventory, location,
@@ -131,6 +138,54 @@ test('rolls back item and audit changes when a later audit insert aborts', async
   }
   assert.equal((await inventory.importItems(chunks(batch), false)).status, 201);
   assert.deepEqual(totals(), { items: 3, quantity: 16, audits: 3 });
+});
+
+test('compares and stores padded SKU identifiers exactly', async (t) => {
+  const { db, inventory, location, totals } = setup(t);
+  inventory.createItem({ name: 'Padded existing', category: 'Tools', sku: ' 009 ', quantity: 6, locationId: location.id });
+  const rejected = await inventory.importItems(chunks(columns + `Existing,Tools,2,${location.id}, 009 ,`), false);
+  assert.equal(rejected.status, 422);
+  assert.deepEqual(rejected.report.errors.map(({ line, field }) => [line, field]), [[2, 'sku']]);
+  assert.deepEqual(totals(), { items: 1, quantity: 6, audits: 1 });
+
+  const distinct = columns + `Unpadded,Tools,2,${location.id},009,\nNew padded,Tools,4,${location.id}," 010 ",`;
+  const imported = await inventory.importItems(chunks(distinct), false);
+  assert.equal(imported.status, 201);
+  assert.deepEqual(db.prepare('SELECT sku FROM items ORDER BY id').all().map((r) => r.sku),
+    [' 009 ', '009', ' 010 ']);
+  assert.deepEqual(totals(), { items: 3, quantity: 12, audits: 3 });
+});
+
+test('reports invalid UTF-8 at the same record line across input chunk sizes', async (t) => {
+  const { inventory, location, totals } = setup(t);
+  const header = columns.replace('\n', '\r\n');
+  const valid = `First,Tools,3,${location.id},0007,\r\n`;
+  for (const prefix of ['', 'Second,Tools,1,1,0008,"Line one\r\n']) {
+    const invalid = Buffer.concat([Buffer.from(header + valid + prefix), Buffer.of(0xff)]);
+    for (const input of [[invalid], Array.from(invalid, (byte) => Uint8Array.of(byte))]) {
+      const result = await inventory.importItems(input, false);
+      assert.equal(result.status, 422);
+      assert.equal(result.report.rowsRead, 1);
+      assert.deepEqual(result.report.errors, [{ line: 3, message: 'CSV must be valid UTF-8' }]);
+      assert.deepEqual(totals(), { items: 0, quantity: 0, audits: 0 });
+    }
+  }
+});
+
+test('keeps the row error when SQLite rolls back and the transaction getter is unavailable', async (t) => {
+  const { db, inventory, location, totals } = setup(t, true);
+  db.exec(`CREATE TRIGGER reject_second_audit BEFORE INSERT ON item_audit_logs
+    WHEN (SELECT sku FROM items WHERE id = NEW.item_id) = 'second'
+    BEGIN SELECT RAISE(ROLLBACK, 'Synthetic audit failure'); END;`);
+  const batch = columns + `First,Tools,3,${location.id},first,\nSecond,Tools,8,${location.id},second,`;
+  const result = await inventory.importItems(chunks(batch), false);
+  assert.equal(result.status, 500);
+  assert.equal(result.report.imported, 0);
+  assert.deepEqual(result.report.errors, [{ line: 3, message: 'Could not save the item and its audit entry' }]);
+  assert.deepEqual(totals(), { items: 0, quantity: 0, audits: 0 });
+  db.exec('DROP TRIGGER reject_second_audit');
+  assert.equal((await inventory.importItems(chunks(batch), false)).status, 201);
+  assert.deepEqual(totals(), { items: 2, quantity: 11, audits: 2 });
 });
 
 test('HTTP creates a single item, previews CSV by default and requires explicit commit', async (t) => {

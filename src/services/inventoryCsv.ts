@@ -131,7 +131,16 @@ async function* records(input: CsvStream): AsyncGenerator<CsvRecord> {
   for await (const chunk of input) {
     bytesRead += chunk.byteLength;
     if (bytesRead > MAX_BYTES) throw new CsvError('CSV exceeds 1 MiB', recordLine, true);
-    yield* scan(decode(chunk));
+    // Advance through preceding lines before decoding a later invalid byte.
+    // Neither CR nor LF can occur inside a valid UTF-8 multibyte sequence.
+    let start = 0;
+    for (let end = 0; end < chunk.length; end++) {
+      if (chunk[end] === 0x0a || chunk[end] === 0x0d) {
+        yield* scan(decode(chunk.subarray(start, end + 1)));
+        start = end + 1;
+      }
+    }
+    if (start < chunk.length) yield* scan(decode(chunk.subarray(start)));
   }
   yield* scan(decode());
   const last = finalRecord();
@@ -189,7 +198,7 @@ export async function readImport(input: CsvStream, mapping: CsvMapping): Promise
       const category = cell('category').trim();
       const quantity = integer(cell('quantity').trim());
       const locationId = integer(cell('locationId').trim());
-      const sku = cell('sku').trim() || undefined;
+      const sku = cell('sku') || undefined;
       const description = cell('description');
 
       if (!name) file.errors.push({ line: row.line, field: 'name', message: 'Item name is required' });

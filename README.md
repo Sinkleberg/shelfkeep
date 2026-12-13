@@ -102,7 +102,7 @@ name,category,quantity,locationId,sku,description
 Spare jaws,Tools,0,1,0008,
 ```
 
-Use existing numeric location IDs. Quantity is a non-negative integer. The required headers are `name`, `category`, `quantity` and `locationId`. Optional fields are `sku` and `description`. SKUs stay text, including any leading zeros. Provide a URL-encoded JSON object as the `mapping` query parameter to name different headers, for example `{"name":"Item name","sku":"Item code"}`. Unmapped fields use their standard header names. Extra source columns are ignored.
+Use existing numeric location IDs. Quantity is a non-negative integer. The required headers are `name`, `category`, `quantity` and `locationId`. Optional fields are `sku` and `description`. SKUs stay exact text, including leading zeros and surrounding spaces. An empty SKU cell is omitted. Provide a URL-encoded JSON object as the `mapping` query parameter to name different headers, for example `{"name":"Item name","sku":"Item code"}`. Unmapped fields use their standard header names. Extra source columns are ignored.
 
 ```sh
 curl -H "Content-Type: text/csv" --data-binary @items.csv http://localhost:3000/api/items/import

@@ -108,7 +108,18 @@ export class ItemRepository {
       return result;
     } catch (error) {
       // SQLite can roll back automatically. Older Node 22 builds lack this getter.
-      if (this.db.isTransaction !== false) this.db.exec('ROLLBACK');
+      if (this.db.isTransaction !== false) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch (rollbackError) {
+          const alreadyRolledBack = rollbackError instanceof Error
+            && 'code' in rollbackError && rollbackError.code === 'ERR_SQLITE_ERROR'
+            && rollbackError.message === 'cannot rollback - no transaction is active';
+          if (!alreadyRolledBack) {
+            throw new AggregateError([error, rollbackError], 'Inventory transaction and rollback failed');
+          }
+        }
+      }
       throw error;
     }
   }
