@@ -96,6 +96,23 @@ export class ItemRepository {
     return row ? this.mapRowToItem(row) : null;
   }
 
+  hasSku(sku: string): boolean {
+    return this.db.prepare('SELECT 1 FROM items WHERE sku = ?').get(sku) !== undefined;
+  }
+
+  inTransaction<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      // SQLite can roll back automatically. Older Node 22 builds lack this getter.
+      if (this.db.isTransaction !== false) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   create(data: CreateItemDTO): Item {
     const tagsJson = data.tags ? JSON.stringify(data.tags) : JSON.stringify([]);
     const condition = data.condition || 'good';
